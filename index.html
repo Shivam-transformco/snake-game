@@ -635,7 +635,7 @@
           </div>
           <div id="achList" class="ach-list"></div>
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-            <span style="font-size:0.75rem; color:var(--muted);">Saved in browser localStorage</span>
+            <span style="font-size:0.75rem; color:var(--muted);">Progress saved in your browser</span>
             <button id="resetProgressBtn" class="btn btn-danger" type="button" style="padding:5px 10px; font-size:0.75rem;">Reset Progress</button>
           </div>
         </section>
@@ -648,6 +648,7 @@
 <script>
 (() => {
   // --- Constants ---
+  const STORAGE_KEY = "pixel_snake_state";
   const INITIAL_SNAKE_LENGTH = 3;
   const MIN_GRID = 4;
   const MAX_GRID = 40;
@@ -681,22 +682,12 @@
     low:     { key: "low",     label: "Low",     sub: "3.8/s", ms: 260, rank: 1 },
     medium:  { key: "medium",  label: "Medium",  sub: "5.3/s", ms: 190, rank: 2 },
     high:    { key: "high",    label: "High",    sub: "7.7/s", ms: 130, rank: 3 },
-    extreme: { key: "extreme", label: "Extreme", sub: "11.4/s", ms: 88, rank: 4 },
+    extreme: { key: "extreme", label: "Extreme", sub: "11.4/s", ms: 88,  rank: 4 },
   };
 
   const STANDARD_SIZES = [[6,6],[8,8],[10,10],[12,12],[14,14]];
 
-  const LIMITS = {
-    min_grid: MIN_GRID,
-    max_grid: MAX_GRID,
-    min_speed_ms: MIN_SPEED_MS,
-    max_speed_ms: MAX_SPEED_MS,
-    initial_length: INITIAL_SNAKE_LENGTH,
-  };
-
   // --- localStorage Persistence ---
-  const STORAGE_KEY = "pixel_snake_data";
-
   function defaultSavedState() {
     return {
       total_apples: 0,
@@ -738,12 +729,13 @@
     }
   }
 
-  function saveSavedState(savedState) {
+  function persistState(saved) {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(savedState));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
     } catch (_) {}
   }
 
+  // --- Achievement Evaluation ---
   function maxPossibleScore(cols, rows) {
     return Math.max(0, cols * rows - INITIAL_SNAKE_LENGTH);
   }
@@ -793,14 +785,33 @@
     return newlyUnlocked;
   }
 
-  // Load initial state from localStorage
+  // --- Load Initial State ---
   const savedState = loadSavedState();
+
+  const INITIAL_STATE = {
+    total_apples: savedState.total_apples,
+    games_played: savedState.games_played,
+    best_score: savedState.best_score,
+    high_scores: savedState.high_scores,
+    unlocked: savedState.unlocked,
+    preferences: savedState.preferences,
+    achievements: ACHIEVEMENTS,
+    speeds: SPEEDS,
+    standard_sizes: STANDARD_SIZES,
+    limits: {
+      min_grid: MIN_GRID,
+      max_grid: MAX_GRID,
+      min_speed_ms: MIN_SPEED_MS,
+      max_speed_ms: MAX_SPEED_MS,
+      initial_length: INITIAL_SNAKE_LENGTH,
+    },
+  };
 
   // --- Audio Engine (8-bit Web Audio Beeps) ---
   class PixelAudio {
     constructor() {
       this.ctx = null;
-      this.muted = Boolean(savedState.preferences.muted);
+      this.muted = Boolean(INITIAL_STATE.preferences.muted);
     }
     ensureCtx() {
       if (!this.ctx && (window.AudioContext || window.webkitAudioContext)) {
@@ -851,17 +862,17 @@
     rows: 10,
     speedKey: "medium",
     customMs: 200,
-    theme: savedState.preferences.theme || "light",
-    totalApples: savedState.total_apples || 0,
-    highScores: savedState.high_scores || {},
-    unlocked: new Set(savedState.unlocked || []),
-    achievements: ACHIEVEMENTS,
-    speeds: SPEEDS,
-    standardSizes: STANDARD_SIZES,
-    limits: LIMITS,
+    theme: INITIAL_STATE.preferences.theme || "light",
+    totalApples: INITIAL_STATE.total_apples || 0,
+    highScores: INITIAL_STATE.high_scores || {},
+    unlocked: new Set(INITIAL_STATE.unlocked || []),
+    achievements: INITIAL_STATE.achievements || [],
+    speeds: INITIAL_STATE.speeds,
+    standardSizes: INITIAL_STATE.standard_sizes,
+    limits: INITIAL_STATE.limits,
     // Active run state
     runId: "",
-    status: "ready",
+    status: "ready", // ready | running | paused | dead | won
     snake: [],
     dir: { x: 1, y: 0 },
     inputQueue: [],
@@ -869,6 +880,8 @@
     score: 0,
     tickCount: 0,
     timerId: null,
+    // Run tracking for dedup
+    reportedRuns: {},
   };
 
   // --- DOM References ---
@@ -1084,6 +1097,7 @@
     const head = state.snake[0];
     const nextHead = { x: head.x + state.dir.x, y: head.y + state.dir.y };
 
+    // Strict wall collision (no warping)
     if (nextHead.x < 0 || nextHead.x >= state.cols || nextHead.y < 0 || nextHead.y >= state.rows) {
       endGame("dead", "Bonk! You hit the wall.");
       return;
@@ -1133,21 +1147,12 @@
   }
 
   function syncProgress(gameEnded) {
-    // All persistence is local via localStorage
     const saved = loadSavedState();
+    const prevReported = state.reportedRuns[state.runId] || 0;
+    const delta = Math.max(0, state.score - prevReported);
+    state.reportedRuns[state.runId] = Math.max(prevReported, state.score);
 
-    // Update total apples (delta from last sync for this run)
-    const prevScore = saved._runScores && saved._runScores[state.runId] || 0;
-    const delta = Math.max(0, state.score - prevScore);
     saved.total_apples += delta;
-    if (!saved._runScores) saved._runScores = {};
-    saved._runScores[state.runId] = state.score;
-    // Keep only last 50 run scores
-    const runKeys = Object.keys(saved._runScores);
-    if (runKeys.length > 50) {
-      delete saved._runScores[runKeys[0]];
-    }
-
     if (gameEnded) {
       saved.games_played += 1;
     }
@@ -1156,18 +1161,21 @@
     const bk = boardKey();
     saved.high_scores[bk] = Math.max(saved.high_scores[bk] || 0, state.score);
 
-    // Check achievements
     const alreadySet = new Set(saved.unlocked);
     const newlyUnlocked = evaluateAchievements(
-      saved.total_apples, state.cols, state.rows, state.speedKey,
-      state.score, gameEnded, alreadySet,
+      saved.total_apples,
+      state.cols,
+      state.rows,
+      state.speedKey,
+      state.score,
+      gameEnded,
+      alreadySet,
       state.speedKey === "custom" ? state.customMs : null
     );
     saved.unlocked = saved.unlocked.concat(newlyUnlocked);
 
-    saveSavedState(saved);
+    persistState(saved);
 
-    // Update live state
     state.totalApples = saved.total_apples;
     state.highScores = saved.high_scores;
     state.unlocked = new Set(saved.unlocked);
@@ -1187,7 +1195,7 @@
     const saved = loadSavedState();
     saved.preferences.theme = state.theme;
     saved.preferences.muted = audio.muted;
-    saveSavedState(saved);
+    persistState(saved);
   }
 
   // --- Drawing (100% Pixel Squares + Googly Eyes + Red Dot Apples) ---
@@ -1200,6 +1208,7 @@
     const gridA = getCssVar("--grid-a");
     const gridB = getCssVar("--grid-b");
 
+    // 1. Checkerboard pixel grid
     for (let y = 0; y < state.rows; y++) {
       for (let x = 0; x < state.cols; x++) {
         ctx.fillStyle = (x + y) % 2 === 0 ? gridA : gridB;
@@ -1207,10 +1216,12 @@
       }
     }
 
+    // 2. Red dot pixel apples
     state.apples.forEach((apple) => {
       drawRedDotApple(apple.x * cell, apple.y * cell, cell);
     });
 
+    // 3. Green pixel snake (draw tail -> head so head stays crisp on top)
     for (let i = state.snake.length - 1; i >= 0; i--) {
       const seg = state.snake[i];
       const px = seg.x * cell;
@@ -1561,13 +1572,14 @@
       return;
     }
     const fresh = defaultSavedState();
-    // Preserve theme/mute preferences
     fresh.preferences.theme = state.theme;
     fresh.preferences.muted = audio.muted;
-    saveSavedState(fresh);
+    persistState(fresh);
+
     state.totalApples = 0;
     state.highScores = {};
     state.unlocked = new Set();
+    state.reportedRuns = {};
     updateHUD();
     renderAchievements();
     showToast("Progress Reset", "All scores and achievements were cleared.");
